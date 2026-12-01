@@ -1,10 +1,82 @@
 # SPDX-License-Identifier: Apache-2.0
 
+import math
 from collections.abc import Callable
+from typing import Any
+
+import torch
 
 from areal.api import FinetuneSpec
 from areal.api.cli_args import EvaluatorConfig
-from areal.utils import timeutil
+from areal.infra.rpc.rtensor import RTensor, clear_fetch_buffer, flatten_shard_ids
+from areal.utils import stats_tracker, timeutil
+from areal.utils.data import RolloutGroup
+
+
+def record_pass_at_k(results: list[dict[str, Any] | None], k: int) -> None:
+    """Record one unbiased pass@j estimate per prompt, counting missing slots as failures."""
+    successes = [0] * len(results)
+    # An agent can export multiple tensor rows per attempt. Prefer its explicit
+    # episode reward and fetch only the small reward tensors needed as fallbacks.
+    missing: dict[int, list[tuple[int, int]]] = {}
+    row_rewards: dict[int, torch.Tensor | RTensor] = {}
+    for index, result in enumerate(results):
+        if result is None:
+            continue
+        group = result.get("rollout_group")
+        if not isinstance(group, RolloutGroup):
+            raise ValueError("pass@k requires per-rollout outcome rewards")
+        if len(group.row_counts) > k:
+            raise ValueError(
+                "Evaluation returned more logical rollouts than evaluator.k"
+            )
+        raw = group.original_rewards or group.rewards
+        offset = 0
+        for size, original, reward in zip(
+            group.row_counts, raw, group.rewards, strict=True
+        ):
+            reference = original if original is not None else reward
+            if reference is None:
+                missing.setdefault(index, []).append((offset, offset + size))
+            else:
+                successes[index] += int(reference > 0)
+            offset += size
+        if index in missing:
+            rewards = result.get("original_rewards", result.get("rewards"))
+            if not isinstance(rewards, (torch.Tensor, RTensor)) or rewards.shape != (
+                offset,
+            ):
+                raise ValueError("pass@k requires a scalar outcome reward per rollout")
+            row_rewards[index] = rewards
+
+    try:
+        local_rewards = RTensor.localize(row_rewards)
+    finally:
+        clear_fetch_buffer(flatten_shard_ids(row_rewards))
+    for index, spans in missing.items():
+        values = local_rewards[index].tolist()
+        for start, end in spans:
+            rows = values[start:end]
+            passed = rows[0] > 0
+            if any(not math.isfinite(r) or (r > 0) != passed for r in rows):
+                raise ValueError(
+                    "Split rollout rows need matching outcomes or an explicit "
+                    "rollout_reward for pass@k"
+                )
+            successes[index] += int(passed)
+
+    cutoffs = [1 << i for i in range(k.bit_length())]
+    if cutoffs[-1] != k:
+        cutoffs.append(k)
+    totals = {j: math.comb(k, j) for j in cutoffs}
+    tracker = stats_tracker.get("eval-rollout")
+    for correct in successes:
+        tracker.scalar(
+            **{
+                f"pass@{j}": 1.0 - math.comb(k - correct, j) / total
+                for j, total in totals.items()
+            }
+        )
 
 
 class Evaluator:

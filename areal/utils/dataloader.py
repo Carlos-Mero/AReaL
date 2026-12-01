@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 
-from collections.abc import Callable
+import random
+from collections.abc import Callable, Iterator
 from typing import Any
 
 from datasets import Dataset
-from torch.utils.data import DistributedSampler
+from torch.utils.data import DistributedSampler, Sampler
 from torchdata.stateful_dataloader import StatefulDataLoader
 
 from areal.api.cli_args import ValidDatasetConfig, _DatasetConfig
@@ -19,6 +20,9 @@ def create_dataloader(
     world_size: int,
     dataset_config: _DatasetConfig,
     collate_fn: Callable | None = None,
+    *,
+    eval_k: int | None = None,
+    seed: int = 0,
 ) -> StatefulDataLoader | ArenaStreamDataLoader:
     """Create a stateful dataloader for a dataset with distributed sampler.
 
@@ -28,6 +32,8 @@ def create_dataloader(
         world_size: The world size.
         dataset_config: The dataset config.
         collate_fn: The collate function to use.
+        eval_k: Draw a fixed validation subset with this many rollouts per prompt.
+        seed: Shared experiment seed used to choose that subset before sharding.
     """
     if dataset_config.batch_size % world_size != 0:
         raise ValueError(
@@ -57,26 +63,30 @@ def create_dataloader(
             dataset = dataset.streams
 
     remote_dataset = is_remote_dataset(dataset)
-    if remote_dataset and isinstance(dataset_config, ValidDatasetConfig):
-        sampler_cls = _PrefetchAwareEvalSampler
-    elif remote_dataset:
-        sampler_cls = _PrefetchAwareSampler
-    elif isinstance(dataset_config, ValidDatasetConfig):
-        sampler_cls = EvalDistributedSampler
+    if eval_k is not None:
+        sampler = _PassAtKSampler(dataset, eval_k, seed, rank, world_size)
     else:
-        sampler_cls = DistributedSampler
-
-    dataloader = StatefulDataLoader(
-        dataset,
-        batch_size=dataset_config.batch_size // world_size,
-        sampler=sampler_cls(
+        if remote_dataset and isinstance(dataset_config, ValidDatasetConfig):
+            sampler_cls = _PrefetchAwareEvalSampler
+        elif remote_dataset:
+            sampler_cls = _PrefetchAwareSampler
+        elif isinstance(dataset_config, ValidDatasetConfig):
+            sampler_cls = EvalDistributedSampler
+        else:
+            sampler_cls = DistributedSampler
+        sampler = sampler_cls(
             dataset,
             world_size,
             rank,
             shuffle=dataset_config.shuffle,
             drop_last=drop_sampler_last,
-        ),
-        drop_last=dataset_config.drop_last,
+        )
+
+    dataloader = StatefulDataLoader(
+        dataset,
+        batch_size=dataset_config.batch_size // world_size,
+        sampler=sampler,
+        drop_last=dataset_config.drop_last and eval_k is None,
         num_workers=dataset_config.num_workers,
         collate_fn=collate_fn or (lambda x: x),
     )
@@ -85,6 +95,31 @@ def create_dataloader(
             arena_stream_dataset, dataloader, shuffle=dataset_config.shuffle
         )
     return dataloader
+
+
+class _PassAtKSampler(Sampler[int]):
+    """One fixed, disjoint shard of the experiment's pass@k validation subset."""
+
+    def __init__(
+        self, dataset: Any, k: int, seed: int, rank: int, world_size: int
+    ) -> None:
+        size = len(dataset)
+        if size < k:
+            raise ValueError(
+                f"evaluator.k ({k}) exceeds the validation dataset size ({size}); "
+                "the pass@k subset would be empty"
+            )
+        indices = random.Random(seed).sample(range(size), size // k)
+        self.indices = indices[rank::world_size]
+        self.remote_dataset = dataset if is_remote_dataset(dataset) else None
+
+    def __iter__(self) -> Iterator[int]:
+        if self.remote_dataset is not None:
+            self.remote_dataset._start_prefetch(self.indices)
+        yield from self.indices
+
+    def __len__(self) -> int:
+        return len(self.indices)
 
 
 class EvalDistributedSampler(DistributedSampler):

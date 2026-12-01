@@ -3539,6 +3539,16 @@ class EvaluatorConfig(_Timer):
             "help": "Run one evaluation before training begins, then continue with the configured evaluation frequency.",
         },
     )
+    k: int | None = field(
+        default=None,
+        metadata={
+            "help": "RL evaluation samples per prompt for pass@k. Uses a fixed random subset of size floor(N/k)."
+        },
+    )
+
+    def __post_init__(self) -> None:
+        if self.k is not None and (type(self.k) is not int or self.k < 1):
+            raise ValueError("evaluator.k must be a positive integer")
 
 
 @dataclass
@@ -4180,6 +4190,8 @@ class BaseExperimentConfig:
 
     def __post_init__(self):
         """Validate training configuration."""
+        if self.evaluator.k is not None and not isinstance(self, PPOConfig):
+            raise ValueError("evaluator.k requires rollout-based RL evaluation")
         if self.total_train_epochs <= 0:
             raise ValueError(
                 f"total_train_epochs must be positive, got {self.total_train_epochs}"
@@ -4537,6 +4549,14 @@ class PPOConfig(BaseExperimentConfig):
             self._validate_mopd_config()
         if self.eval_gconfig is None:
             self.eval_gconfig = self.gconfig.new()
+        if self.evaluator.k is not None:
+            # The evaluator repeats the workflow. Each generation request inside
+            # that workflow should still ask the backend for a single sample.
+            self.eval_gconfig = self.eval_gconfig.new(n_samples=1)
+            if self.evaluator.k > 1 and self.eval_gconfig.seed is not None:
+                raise ValueError(
+                    "Independent pass@k samples require an unset eval_gconfig.seed"
+                )
         if self.rollout.deterministic_sampling:
             for config_name, generation_config in (
                 ("gconfig", self.gconfig),

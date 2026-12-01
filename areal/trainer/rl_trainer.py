@@ -65,7 +65,7 @@ from areal.utils.cleanup import run_batch_cleanups
 from areal.utils.dataloader import create_dataloader
 from areal.utils.dte import apply_dte_config_envvars
 from areal.utils.environ import is_single_controller
-from areal.utils.evaluator import Evaluator
+from areal.utils.evaluator import Evaluator, record_pass_at_k
 from areal.utils.hf_utils import load_hf_processor_and_tokenizer
 from areal.utils.perf_tracer import Category
 from areal.utils.recover import RecoverHandler
@@ -393,7 +393,8 @@ class PPOTrainer:
                     dataset_id=f"{config.experiment_name}_{config.trial_name}_valid",
                     tokenizer_or_processor_path=config.tokenizer_path,
                     shuffle=self.config.valid_dataset.shuffle,
-                    drop_last=self.config.valid_dataset.drop_last,
+                    drop_last=self.config.valid_dataset.drop_last
+                    and config.evaluator.k is None,
                 )
                 self._valid_rdataset = valid_dataset
 
@@ -1518,6 +1519,10 @@ class PPOTrainer:
             rank=rank,
             world_size=world_size,
             dataset_config=dataset_config,
+            eval_k=self.config.evaluator.k
+            if isinstance(dataset_config, ValidDatasetConfig)
+            else None,
+            seed=self.config.seed,
         )
 
     def _amend_xccl_weight_update_envvar(self):
@@ -1924,6 +1929,8 @@ class PPOTrainer:
         eval_workflow: WorkflowLike,
         eval_workflow_kwargs,
     ):
+        k = self.config.evaluator.k
+        scoring_error = None
         if self.actor.is_data_parallel_head():
             cnt = 0
             for data in self.valid_dataloader:
@@ -1932,7 +1939,7 @@ class PPOTrainer:
                         item,
                         eval_workflow,
                         eval_workflow_kwargs,
-                        group_size=self.config.eval_gconfig.n_samples,
+                        group_size=k or self.config.eval_gconfig.n_samples,
                         is_eval=True,
                         reward_normalization=False,
                         drop_incomplete_group=False,
@@ -1940,12 +1947,30 @@ class PPOTrainer:
                     cnt += 1
             if cnt:
                 results = self.eval_rollout.wait(cnt, timeout=None)
-                if is_single_controller():
-                    # Evaluation has no training step to release the rollout RTensors.
-                    self.actor.clear_batches(results)
+                try:
+                    if k is not None:
+                        record_pass_at_k(results, k)
+                except Exception as exc:
+                    if is_single_controller():
+                        raise
+                    scoring_error = f"{type(exc).__name__}: {exc}"
+                finally:
+                    if is_single_controller():
+                        # Evaluation has no training step to release the rollout RTensors.
+                        self.actor.clear_batches(results)
 
         if not is_single_controller():
-            dist.barrier(group=self.actor.cpu_group)
+            group = self.actor.cpu_group
+            if k is not None:
+                # A malformed outcome on one DP head must also stop ranks that
+                # received an empty shard or did not execute the workflow.
+                errors = [None] * dist.get_world_size(group)
+                dist.all_gather_object(errors, scoring_error, group=group)
+                for error in errors:
+                    if error is not None:
+                        raise RuntimeError(f"Pass@k evaluation failed: {error}")
+            else:
+                dist.barrier(group=group)
             current_platform.synchronize()
 
     def _evaluate_before_train(
