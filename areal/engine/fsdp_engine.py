@@ -126,6 +126,7 @@ from areal.utils.data import (
     MicroBatchList,
     amend_position_ids,
     concat_batch,
+    has_multi_modal_tensors,
     is_multi_modal_key,
     pack_tensor_dict,
     pad_mb_list,
@@ -820,19 +821,29 @@ class FSDPEngine(TrainEngine):
                 raise ValueError("FSDP requires at least one real micro-batch per rank")
             n_micro_batches = int(counts[0])
 
-        # Model configuration is shared by all ranks, including text-only peers.
         if self.is_vision_model:
-            has_dummy = torch.tensor(
-                n_micro_batches > len(mb_items)
-                or any(mb.get(TRANSPORT_DUMMY_KEY) is True for mb in mb_list.mbs),
-                dtype=torch.int32,
-                device="cpu",
+            has_dummy = n_micro_batches > len(mb_items) or any(
+                item.orig_mb.get(TRANSPORT_DUMMY_KEY) is True for item in mb_items
             )
-            dist.all_reduce(has_dummy, op=dist.ReduceOp.MAX, group=self.cpu_group)
-            if has_dummy.item():
+            # Regular packing flattens media into forward kwargs. Tree packing
+            # keeps the nested multi_modal_input payload.
+            has_vision_input = any(
+                any(
+                    item.padded_mb.get(key) is not None
+                    for key in _MULTIMODAL_FORWARD_KEYS
+                )
+                or has_multi_modal_tensors(item.padded_mb)
+                for item in mb_items
+            )
+            # Padding and vision input may be on different ranks.
+            flags = torch.tensor(
+                [has_dummy, has_vision_input], dtype=torch.int32, device="cpu"
+            )
+            dist.all_reduce(flags, op=dist.ReduceOp.MAX, group=self.cpu_group)
+            if flags.all().item():
                 raise ValueError(
-                    "FSDP transport padding is not supported for vision-language "
-                    "models: text-only dummies can skip sharded vision layers "
+                    "FSDP transport padding is not supported for batches with "
+                    "vision inputs: text-only dummies can skip sharded vision layers "
                     "and mismatch collectives. Use batches and microbatch settings "
                     "that require no transport padding. All training ranks stopped "
                     "before model execution."
