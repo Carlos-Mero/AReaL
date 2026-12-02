@@ -52,6 +52,13 @@ def get_gsm8k_rl_dataset(
     max_length: int | None = None,
 ):
     dataset = load_gsm8k_source(path, split)
+    return prepare_math_rl_dataset(dataset, tokenizer, max_length)
+
+
+def prepare_math_rl_dataset(
+    dataset: Dataset, tokenizer, max_length: int | None
+) -> Dataset:
+    """Format question/answer rows for the math agent and filter prompt lengths."""
 
     def process(sample):
         return {"messages": gsm8k_messages(sample)}

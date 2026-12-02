@@ -24,9 +24,11 @@ if TYPE_CHECKING:
     from areal.infra.data_service.rdataset import RDataset
 
 _DAPO_MATH_NAMES = ("dapo-math-17k", "dapo-math-unique-17k")
+_MATH_LIGHTEVAL_PATH = "SevenAIGmbH/MATH-lighteval"
 
 VALID_DATASETS = [
     "gsm8k",
+    _MATH_LIGHTEVAL_PATH,
     "clevr_count_70k",
     "geometry3k",
     "virl39k",
@@ -103,6 +105,16 @@ def _get_custom_dataset(
         from .gsm8k import get_gsm8k_rl_dataset
 
         return get_gsm8k_rl_dataset(
+            path=path,
+            split=split,
+            tokenizer=tokenizer,
+            max_length=max_length,
+            **kwargs,
+        )
+    elif path == _MATH_LIGHTEVAL_PATH and type == "rl":
+        from .competition_math import get_math_rl_dataset
+
+        return get_math_rl_dataset(
             path=path,
             split=split,
             tokenizer=tokenizer,
