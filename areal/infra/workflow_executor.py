@@ -255,6 +255,7 @@ class _RolloutTaskInput:
     workflow: RolloutWorkflow
     should_accept_fn: Callable[[dict[str, Any]], bool] | None = None
     is_eval: bool = False
+    eval_dataset_name: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1379,7 +1380,11 @@ class WorkflowExecutor:
 
             # Set workflow execution context
             workflow_context.set(
-                WorkflowContext(is_eval=pending_task.is_eval, task_id=task_id)
+                WorkflowContext(
+                    is_eval=pending_task.is_eval,
+                    task_id=task_id,
+                    eval_dataset_name=pending_task.eval_dataset_name,
+                )
             )
 
             manager = self.staleness_manager
@@ -1584,6 +1589,7 @@ class WorkflowExecutor:
         should_accept_fn: Callable[[dict[str, Any]], bool] = None,
         task_id: int | None = None,
         is_eval: bool = False,
+        eval_dataset_name: str | None = None,
     ) -> int:
         """Submit a rollout request to the workflow executor.
 
@@ -1601,6 +1607,7 @@ class WorkflowExecutor:
             should_accept_fn=should_accept_fn,
             task_id=task_id,
             is_eval=is_eval,
+            eval_dataset_name=eval_dataset_name,
         )
 
         # Delegate to dispatcher

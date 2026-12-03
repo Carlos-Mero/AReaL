@@ -11,6 +11,7 @@ import time
 import uuid
 from collections.abc import Callable
 from concurrent.futures import Future
+from dataclasses import replace
 from datetime import datetime
 from logging import Logger
 from threading import Lock
@@ -127,13 +128,12 @@ class GroupedRolloutWorkflow(RolloutWorkflow):
         from areal.experimental.openai import InteractionWithTokenLogpReward
         from areal.infra import workflow_context
         from areal.infra.processor_cache import ProcessorCallCache
-        from areal.infra.workflow_context import WorkflowContext
 
         parent = workflow_context.get()
         shared_processor_cache = ProcessorCallCache()
-        group_context = WorkflowContext(
-            is_eval=parent.is_eval,
-            task_id=parent.task_id,
+        group_context = replace(
+            parent,
+            sample_idx=None,
             group_size=self.group_size,
             processor_cache=shared_processor_cache,
         )
@@ -142,15 +142,7 @@ class GroupedRolloutWorkflow(RolloutWorkflow):
         group_error: Exception | None = None
 
         async def run_sample(sample_idx: int) -> tuple[int, Any]:
-            workflow_context.set(
-                WorkflowContext(
-                    is_eval=group_context.is_eval,
-                    task_id=group_context.task_id,
-                    sample_idx=sample_idx,
-                    group_size=group_context.group_size,
-                    processor_cache=shared_processor_cache,
-                )
-            )
+            workflow_context.set(replace(group_context, sample_idx=sample_idx))
             async with backend_session(engine):
                 result = await self.workflow.arun_episode(engine, data)
             completed_results[sample_idx] = result
@@ -1586,6 +1578,7 @@ class RemoteInfEngine(InferenceEngine):
         min_usable_group_size: int = 1,
         reward_normalization_use_std: bool = True,
         should_accept_kwargs: dict[str, Any] | None = None,
+        eval_dataset_name: str | None = None,
     ) -> int:
         """Submit a request to the inference engine and return immediately.
 
@@ -1644,6 +1637,7 @@ class RemoteInfEngine(InferenceEngine):
             should_accept_fn=resolved_should_accept_fn,
             task_id=task_id,
             is_eval=is_eval,
+            eval_dataset_name=eval_dataset_name,
         )
 
     def wait(

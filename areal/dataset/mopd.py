@@ -7,9 +7,12 @@ from __future__ import annotations
 from bisect import bisect_right
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any, TypeGuard
 
 from areal.api.cli_args import _DatasetConfig
+
+if TYPE_CHECKING:
+    from areal.infra.data_service.rdataset import RDataset
 
 ROUTE_METADATA_KEY = "__areal_route"
 MOPD_ROUTE_METADATA_KEY = ROUTE_METADATA_KEY
@@ -166,7 +169,7 @@ class RoutedDataset:
             dataset.close()
 
 
-def is_remote_dataset(dataset: Any) -> bool:
+def is_remote_dataset(dataset: Any) -> TypeGuard[RDataset | RoutedDataset]:
     """Return whether a dataset needs data-service connection and prefetching."""
     from areal.infra.data_service.rdataset import RDataset
 

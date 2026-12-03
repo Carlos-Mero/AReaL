@@ -3542,7 +3542,8 @@ class EvaluatorConfig(_Timer):
     k: int | None = field(
         default=None,
         metadata={
-            "help": "RL evaluation samples per prompt for pass@k. Uses a fixed random subset of size floor(N/k)."
+            "help": "RL evaluation attempts per prompt for pass@k. Each validation dataset "
+            "uses a fixed random subset of size floor(N/k) unless force_full_dataset is enabled."
         },
     )
 
@@ -4098,6 +4099,13 @@ class ValidDatasetConfig(_DatasetConfig):
     drop_last: bool = field(
         default=False, metadata={"help": "Drop the last incomplete batch"}
     )
+    force_full_dataset: bool = field(
+        default=False,
+        metadata={
+            "help": "For RL evaluation, use every prompt, including the final partial "
+            "batch. evaluator.k still controls the number of attempts per prompt."
+        },
+    )
 
 
 @dataclass
@@ -4511,6 +4519,14 @@ class PPOConfig(BaseExperimentConfig):
             "help": "Generation hyperparameters for evaluation. If None, use gconfig."
         },
     )
+    valid_datasets: dict[str, ValidDatasetConfig] = field(
+        default_factory=dict,
+        kw_only=True,
+        metadata={
+            "help": "Named RL validation datasets evaluated alongside valid_dataset "
+            "using the same evaluator schedule and eval_workflow. Each name is a metric scope."
+        },
+    )
     rollout: InferenceEngineConfig = field(default_factory=InferenceEngineConfig)
     actor: PPOActorConfig = field(default_factory=PPOActorConfig)
     ref: PPOActorConfig | None = field(default=None)
@@ -4541,6 +4557,11 @@ class PPOConfig(BaseExperimentConfig):
 
     def __post_init__(self):
         """Validate the eval generation config."""
+        for name in self.valid_datasets:
+            if not isinstance(name, str) or not name.strip() or "/" in name:
+                raise ValueError(
+                    "valid_datasets names must be nonempty strings without '/'"
+                )
         if self.actor.ckl_ctl > 0 and self.ref is None:
             raise ValueError("ckl_ctl requires a reference model in ref")
         if self.teacher is not None and self.mopd is not None:
@@ -4651,6 +4672,8 @@ class PPOConfig(BaseExperimentConfig):
         self._validate_mopd_dataset_sources("train_dataset", self.train_dataset)
         if self.valid_dataset is not None:
             self._validate_mopd_dataset_sources("valid_dataset", self.valid_dataset)
+        for name, dataset in self.valid_datasets.items():
+            self._validate_mopd_dataset_sources(f"valid_datasets.{name}", dataset)
         if self.mopd.loss.distillation_coefficient == 0:
             # A pure-RL MOPD plan only scales the actor objective. It must not
             # require teacher workers, checkpoint compatibility, or colocated

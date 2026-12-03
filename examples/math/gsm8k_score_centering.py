@@ -2,7 +2,7 @@ import sys
 
 from areal import PPOTrainer
 from areal.api.cli_args import GRPOConfig, load_expr_config
-from areal.dataset import get_custom_dataset
+from areal.dataset import get_custom_dataset, get_valid_dataset
 from areal.utils.hf_utils import load_hf_tokenizer
 
 
@@ -15,10 +15,8 @@ def main(args):
         dataset_config=config.train_dataset,
         tokenizer=tokenizer,
     )
-    valid_dataset = get_custom_dataset(
-        split="test",
-        dataset_config=config.valid_dataset,
-        tokenizer=tokenizer,
+    valid_dataset = get_valid_dataset(
+        config.valid_dataset, tokenizer=tokenizer, split="test"
     )
 
     if not config.actor.use_score_centering or not config.gconfig.score_centering_top_k:

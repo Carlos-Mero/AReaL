@@ -5,8 +5,9 @@ from __future__ import annotations
 import functools
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from copy import deepcopy
+from itertools import chain, islice
 from typing import TYPE_CHECKING, Any, cast
 
 import torch.distributed as dist
@@ -35,6 +36,7 @@ from areal.api.cli_args import (
     ValidDatasetConfig,
     vLLMConfig,
 )
+from areal.dataset import get_custom_dataset
 from areal.dataset.mopd import RoutedDataset, is_remote_dataset
 from areal.engine import RemoteSGLangEngine, RemotevLLMEngine
 from areal.engine.r3.config import R3MoEConfig, resolve_r3_moe_config
@@ -87,6 +89,8 @@ if TYPE_CHECKING:
     from areal.experimental.engine.archon_engine import ArchonPPOActor, ArchonPPOCritic
     from areal.trainer.ppo.actor import PPOActorController
     from areal.trainer.ppo.critic import PPOCriticController
+
+    DatasetLike = Dataset | RDataset | RoutedDataset
 
 logger = logging.getLogger("RLTrainer")
 
@@ -201,11 +205,15 @@ class PPOTrainer:
     def __init__(
         self,
         config: PPOConfig,
-        train_dataset: Dataset | None = None,
-        valid_dataset: Dataset | None = None,
+        train_dataset: DatasetLike | None = None,
+        valid_dataset: DatasetLike | None = None,
+        *,
+        valid_datasets: Mapping[str, DatasetLike] | None = None,
     ):
         try:
-            self._init_impl(config, train_dataset, valid_dataset)
+            self._init_impl(
+                config, train_dataset, valid_dataset, valid_datasets=valid_datasets
+            )
         except Exception:
             logger.error(
                 "PPOTrainer construction failed; tearing down partially "
@@ -218,8 +226,10 @@ class PPOTrainer:
     def _init_impl(
         self,
         config: PPOConfig,
-        train_dataset: Dataset | None = None,
-        valid_dataset: Dataset | None = None,
+        train_dataset: DatasetLike | None = None,
+        valid_dataset: DatasetLike | None = None,
+        *,
+        valid_datasets: Mapping[str, DatasetLike] | None = None,
     ):
         if config.rollout.backend_routing.enabled and (
             config.rollout._version != "v1" or not is_single_controller()
@@ -241,8 +251,7 @@ class PPOTrainer:
         if is_single_controller():
             self.scheduler = self._init_scheduler()
         self.data_controller: DataController | None = None
-        self._train_rdataset: RDataset | RoutedDataset | None = None
-        self._valid_rdataset: RDataset | RoutedDataset | None = None
+        self._remote_datasets: list[RDataset | RoutedDataset] = []
 
         # Set seed.
         seeding.set_random_seed(config.seed, key=f"trainer{rank}")
@@ -291,9 +300,11 @@ class PPOTrainer:
         agent_cfg = config.rollout.agent
         self._online_mode = agent_cfg is not None and agent_cfg.mode == "online"
 
-        if self._online_mode and config.valid_dataset is not None:
+        if self._online_mode and (
+            config.valid_dataset is not None or config.valid_datasets
+        ):
             raise ValueError(
-                "valid_dataset must not be set when using online RL mode "
+                "valid_dataset and valid_datasets must not be set when using online RL mode "
                 "(agent.mode='online'). Online mode does not support "
                 "validation datasets."
             )
@@ -357,25 +368,7 @@ class PPOTrainer:
             )
         else:
             assert train_dataset is not None
-            if is_single_controller() and is_remote_dataset(train_dataset):
-                ds_cfg = DataServiceConfig.from_dataset_config(
-                    config.train_dataset, seed=config.seed
-                )
-                assert self.scheduler is not None
-                controller = DataController(ds_cfg, self.scheduler)
-                controller.initialize(
-                    role="data", num_dataset_workers=ds_cfg.num_workers
-                )
-                self.data_controller = controller
-                train_dataset.connect(
-                    controller,
-                    dataset_id=f"{config.experiment_name}_{config.trial_name}_train",
-                    tokenizer_or_processor_path=config.tokenizer_path,
-                    shuffle=config.train_dataset.shuffle,
-                    drop_last=config.train_dataset.drop_last,
-                )
-                self._train_rdataset = train_dataset
-
+            self._connect_dataset(train_dataset, config.train_dataset, "train")
             self.train_dataloader = self._create_dataloader(
                 train_dataset,
                 dataset_config=self.config.train_dataset,
@@ -383,27 +376,9 @@ class PPOTrainer:
                 world_size=self.actor.data_parallel_world_size,
             )
 
-        self.valid_dataloader: StatefulDataLoader | None = None
-        if self.config.valid_dataset is not None and valid_dataset is not None:
-            assert self.config.valid_dataset is not None
-            if is_single_controller() and is_remote_dataset(valid_dataset):
-                assert self.data_controller is not None
-                valid_dataset.connect(
-                    self.data_controller,
-                    dataset_id=f"{config.experiment_name}_{config.trial_name}_valid",
-                    tokenizer_or_processor_path=config.tokenizer_path,
-                    shuffle=self.config.valid_dataset.shuffle,
-                    drop_last=self.config.valid_dataset.drop_last
-                    and config.evaluator.k is None,
-                )
-                self._valid_rdataset = valid_dataset
-
-            self.valid_dataloader = self._create_dataloader(
-                valid_dataset,
-                dataset_config=self.config.valid_dataset,
-                rank=self.actor.data_parallel_rank,
-                world_size=self.actor.data_parallel_world_size,
-            )
+        self.valid_dataloaders = self._create_valid_dataloaders(
+            valid_dataset, valid_datasets
+        )
 
         # -- FinetuneSpec -----------------------------------------------------
         if self._online_mode:
@@ -629,9 +604,93 @@ class PPOTrainer:
         self._config_perf_tracer()
         self._apply_initial_offload_policy()
 
+    @property
+    def valid_dataloader(self) -> StatefulDataLoader | None:
+        """Loader for the original, unnamed validation dataset."""
+        return self.valid_dataloaders.get(None)
+
+    @valid_dataloader.setter
+    def valid_dataloader(self, loader: StatefulDataLoader | None) -> None:
+        if loader is None:
+            self.valid_dataloaders.pop(None, None)
+        else:
+            self.valid_dataloaders[None] = loader
+
+    def _connect_dataset(
+        self,
+        dataset: DatasetLike,
+        dataset_config: TrainDatasetConfig | ValidDatasetConfig,
+        suffix: str,
+    ) -> None:
+        if not is_single_controller() or not is_remote_dataset(dataset):
+            return
+        if self.data_controller is None:
+            ds_cfg = DataServiceConfig.from_dataset_config(
+                dataset_config, seed=self.config.seed
+            )
+            assert self.scheduler is not None
+            self.data_controller = DataController(ds_cfg, self.scheduler)
+            self.data_controller.initialize(
+                role="data", num_dataset_workers=ds_cfg.num_workers
+            )
+
+        # Register ownership before connecting: a routed dataset can fail partway.
+        self._remote_datasets.append(dataset)
+        drop_last = dataset_config.drop_last
+        if isinstance(dataset_config, ValidDatasetConfig):
+            drop_last = (
+                drop_last
+                and self.config.evaluator.k is None
+                and not dataset_config.force_full_dataset
+            )
+        dataset.connect(
+            self.data_controller,
+            dataset_id=f"{self.config.experiment_name}_{self.config.trial_name}_{suffix}",
+            tokenizer_or_processor_path=self.config.tokenizer_path,
+            shuffle=dataset_config.shuffle,
+            drop_last=drop_last,
+        )
+
+    def _create_valid_dataloaders(
+        self,
+        valid_dataset: DatasetLike | None,
+        valid_datasets: Mapping[str, DatasetLike] | None,
+    ) -> dict[str | None, StatefulDataLoader]:
+        supplied = valid_datasets or {}
+        unknown = supplied.keys() - self.config.valid_datasets.keys()
+        if unknown:
+            raise ValueError(
+                f"Missing valid_datasets configuration for {sorted(unknown)}"
+            )
+
+        loaders = {}
+        configs: dict[str | None, ValidDatasetConfig] = {}
+        if self.config.valid_dataset is not None and valid_dataset is not None:
+            configs[None] = self.config.valid_dataset
+        configs.update(self.config.valid_datasets)
+        for index, (name, dataset_config) in enumerate(configs.items()):
+            dataset = valid_dataset if name is None else supplied.get(name)
+            if dataset is None:
+                dataset = get_custom_dataset(
+                    split=dataset_config.split,
+                    dataset_config=dataset_config,
+                    tokenizer=self.tokenizer,
+                    processor=self.processor,
+                )
+            self._connect_dataset(
+                dataset, dataset_config, "valid" if name is None else f"valid_{index}"
+            )
+            loaders[name] = self._create_dataloader(
+                dataset,
+                dataset_config=dataset_config,
+                rank=self.actor.data_parallel_rank,
+                world_size=self.actor.data_parallel_world_size,
+            )
+        return loaders
+
     def _should_initialize_eval_rollout(self) -> bool:
         """Return whether this trainer has evaluation data to serve."""
-        return not self._online_mode and self.valid_dataloader is not None
+        return not self._online_mode and bool(self.valid_dataloaders)
 
     @staticmethod
     def _is_colocation(strategy: SchedulingStrategy | None) -> bool:
@@ -1420,13 +1479,11 @@ class PPOTrainer:
                 saver.finalize()
             except Exception:
                 logger.warning("saver.finalize() failed during close", exc_info=True)
-        for attr in ("_train_rdataset", "_valid_rdataset"):
-            rdataset = getattr(self, attr, None)
-            if rdataset is not None:
-                try:
-                    rdataset.close()
-                except Exception:
-                    logger.warning(f"{attr}.close() failed during close", exc_info=True)
+        for dataset in getattr(self, "_remote_datasets", []):
+            try:
+                dataset.close()
+            except Exception:
+                logger.warning("dataset.close() failed during close", exc_info=True)
         data_controller = getattr(self, "data_controller", None)
         if data_controller is not None:
             try:
@@ -1509,7 +1566,7 @@ class PPOTrainer:
 
     def _create_dataloader(
         self,
-        dataset: Dataset,
+        dataset: DatasetLike,
         dataset_config: TrainDatasetConfig | ValidDatasetConfig,
         rank: int,
         world_size: int,
@@ -1919,22 +1976,32 @@ class PPOTrainer:
             self.eval_rollout.pause()
             self.eval_rollout.resume()
         try:
-            self._collect_eval_results(eval_workflow, eval_workflow_kwargs)
+            for name, dataloader in self.valid_dataloaders.items():
+                self._collect_eval_results(
+                    name, dataloader, eval_workflow, eval_workflow_kwargs
+                )
         finally:
             if routed:
                 self.eval_rollout.pause()
 
     def _collect_eval_results(
         self,
+        name: str | None,
+        dataloader: StatefulDataLoader,
         eval_workflow: WorkflowLike,
-        eval_workflow_kwargs,
-    ):
+        eval_workflow_kwargs: dict[str, Any] | None,
+    ) -> None:
         k = self.config.evaluator.k
         scoring_error = None
         if self.actor.is_data_parallel_head():
-            cnt = 0
-            for data in self.valid_dataloader:
-                for item in data:
+            # Keep the rollout pool busy independently of the data loading batch size,
+            # and release completed tensors before submitting another window.
+            rollout = self.config.rollout
+            window = rollout.max_concurrent_rollouts or rollout.consumer_batch_size
+            prompts = chain.from_iterable(dataloader)
+            eval_kwargs = {"eval_dataset_name": name} if name is not None else {}
+            while batch := list(islice(prompts, window)):
+                for item in batch:
                     self.eval_rollout.submit(
                         item,
                         eval_workflow,
@@ -1943,20 +2010,19 @@ class PPOTrainer:
                         is_eval=True,
                         reward_normalization=False,
                         drop_incomplete_group=False,
+                        **eval_kwargs,
                     )
-                    cnt += 1
-            if cnt:
-                results = self.eval_rollout.wait(cnt, timeout=None)
+                results = self.eval_rollout.wait(len(batch), timeout=None)
                 try:
                     if k is not None:
-                        record_pass_at_k(results, k)
+                        record_pass_at_k(results, k, dataset_name=name)
                 except Exception as exc:
                     if is_single_controller():
                         raise
                     scoring_error = f"{type(exc).__name__}: {exc}"
+                    break
                 finally:
                     if is_single_controller():
-                        # Evaluation has no training step to release the rollout RTensors.
                         self.actor.clear_batches(results)
 
         if not is_single_controller():
@@ -1980,7 +2046,7 @@ class PPOTrainer:
     ) -> bool:
         if (
             self.eval_rollout is None
-            or self.valid_dataloader is None
+            or not self.valid_dataloaders
             or eval_workflow is None
         ):
             return self.evaluator.evaluate_before_train(None)
@@ -2027,7 +2093,7 @@ class PPOTrainer:
     ):
         if (
             self.eval_rollout is None
-            or self.valid_dataloader is None
+            or not self.valid_dataloaders
             or eval_workflow is None
         ):
             return

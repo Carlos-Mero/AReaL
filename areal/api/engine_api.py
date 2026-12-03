@@ -772,6 +772,7 @@ class InferenceEngine(abc.ABC):
         min_usable_group_size: int = 1,
         reward_normalization_use_std: bool = True,
         should_accept_kwargs: dict[str, Any] | None = None,
+        eval_dataset_name: str | None = None,
     ) -> int:
         """Submit a request to the inference engine and return immediately.
 
@@ -807,6 +808,8 @@ class InferenceEngine(abc.ABC):
         is_eval : bool, optional
             Whether this is an evaluation workflow. Affects variables like trajectory dump path
             and statistics keys. By default False.
+        eval_dataset_name : str, optional
+            Metric namespace for named validation data when is_eval is true.
         min_usable_group_size : int, optional
             Estimator-owned minimum number of usable logical rollout slots. Must be
             between 1 and ``group_size``. Default is 1.

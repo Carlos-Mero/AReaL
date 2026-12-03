@@ -837,6 +837,7 @@ class RemoteSGLangEngine(InferenceEngine):
         min_usable_group_size: int = 1,
         reward_normalization_use_std: bool = True,
         should_accept_kwargs: dict[str, Any] | None = None,
+        eval_dataset_name: str | None = None,
     ) -> int:
         """Submit a request to the inference engine."""
         return self._engine.submit(
@@ -850,6 +851,7 @@ class RemoteSGLangEngine(InferenceEngine):
             task_id=task_id,
             callback_addr=callback_addr,
             is_eval=is_eval,
+            eval_dataset_name=eval_dataset_name,
             proxy_addr=proxy_addr,
             reward_normalization=reward_normalization,
             reward_normalization_use_std=reward_normalization_use_std,

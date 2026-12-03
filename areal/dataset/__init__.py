@@ -5,7 +5,7 @@ import os
 import re
 from typing import TYPE_CHECKING, Optional
 
-from areal.api.cli_args import _DatasetConfig
+from areal.api.cli_args import ValidDatasetConfig, _DatasetConfig
 from areal.dataset.mopd import (
     ROUTE_METADATA_KEY,
     DatasetRoute,
@@ -25,10 +25,12 @@ if TYPE_CHECKING:
 
 _DAPO_MATH_NAMES = ("dapo-math-17k", "dapo-math-unique-17k")
 _MATH_LIGHTEVAL_PATH = "SevenAIGmbH/MATH-lighteval"
+_MATHARENA_APEX_PATHS = ("MathArena/apex-shortlist", "MathArena/apex_2025")
 
 VALID_DATASETS = [
     "gsm8k",
     _MATH_LIGHTEVAL_PATH,
+    *_MATHARENA_APEX_PATHS,
     "clevr_count_70k",
     "geometry3k",
     "virl39k",
@@ -115,6 +117,16 @@ def _get_custom_dataset(
         from .competition_math import get_math_rl_dataset
 
         return get_math_rl_dataset(
+            path=path,
+            split=split,
+            tokenizer=tokenizer,
+            max_length=max_length,
+            **kwargs,
+        )
+    elif path in _MATHARENA_APEX_PATHS and type == "rl":
+        from .matharena import get_matharena_rl_dataset
+
+        return get_matharena_rl_dataset(
             path=path,
             split=split,
             tokenizer=tokenizer,
@@ -269,7 +281,7 @@ def get_custom_dataset(
     tokenizer: Optional["PreTrainedTokenizerFast"] = None,
     processor: Optional["ProcessorMixin"] = None,
     **kwargs,
-) -> "Dataset | RDataset":
+) -> "Dataset | RDataset | RoutedDataset":
     from areal.utils.environ import is_single_controller
 
     if dataset_config is not None and dataset_config.sources:
@@ -326,6 +338,24 @@ def get_custom_dataset(
     )
 
 
+def get_valid_dataset(
+    dataset_config: ValidDatasetConfig | None,
+    *,
+    tokenizer: Optional["PreTrainedTokenizerFast"] = None,
+    processor: Optional["ProcessorMixin"] = None,
+    split: str | None = None,
+) -> "Dataset | RDataset | RoutedDataset | None":
+    """Load the optional unnamed validation set of a training recipe."""
+    if dataset_config is None:
+        return None
+    return get_custom_dataset(
+        split=split or dataset_config.split,
+        dataset_config=dataset_config,
+        tokenizer=tokenizer,
+        processor=processor,
+    )
+
+
 __all__ = [
     "ROUTE_METADATA_KEY",
     "DatasetRoute",
@@ -335,5 +365,6 @@ __all__ = [
     "get_custom_dataset",
     "get_mopd_dataset",
     "get_routed_dataset",
+    "get_valid_dataset",
     "is_dapo_math_17k_path",
 ]

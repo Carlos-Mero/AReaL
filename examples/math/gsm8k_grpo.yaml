@@ -168,6 +168,7 @@ evaluator:
   experiment_name: ${experiment_name}
   trial_name: ${trial_name}
   fileroot: ${cluster.fileroot}
+  k: null
   freq_epochs: 1
   freq_steps: null
   freq_secs: null

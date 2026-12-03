@@ -32,7 +32,8 @@ def create_dataloader(
         world_size: The world size.
         dataset_config: The dataset config.
         collate_fn: The collate function to use.
-        eval_k: Draw a fixed validation subset with this many rollouts per prompt.
+        eval_k: Number of RL evaluation attempts per prompt. Unless full evaluation
+            is requested, select a fixed subset with floor(len(dataset) / eval_k) prompts.
         seed: Shared experiment seed used to choose that subset before sharding.
     """
     if dataset_config.batch_size % world_size != 0:
@@ -63,7 +64,11 @@ def create_dataloader(
             dataset = dataset.streams
 
     remote_dataset = is_remote_dataset(dataset)
-    if eval_k is not None:
+    full_eval = (
+        isinstance(dataset_config, ValidDatasetConfig)
+        and dataset_config.force_full_dataset
+    )
+    if eval_k is not None and not full_eval:
         sampler = _PassAtKSampler(dataset, eval_k, seed, rank, world_size)
     else:
         if remote_dataset and isinstance(dataset_config, ValidDatasetConfig):
@@ -86,7 +91,7 @@ def create_dataloader(
         dataset,
         batch_size=dataset_config.batch_size // world_size,
         sampler=sampler,
-        drop_last=dataset_config.drop_last and eval_k is None,
+        drop_last=dataset_config.drop_last and eval_k is None and not full_eval,
         num_workers=dataset_config.num_workers,
         collate_fn=collate_fn or (lambda x: x),
     )
@@ -163,11 +168,9 @@ class _PrefetchAwareEvalSampler(EvalDistributedSampler):
     def __init__(self, dataset: Any, *args: Any, **kwargs: Any) -> None:
         super().__init__(dataset, *args, **kwargs)
         self._rdataset = dataset
-        self._trigger_prefetch()
 
-    def set_epoch(self, epoch: int) -> None:
-        super().set_epoch(epoch)
-        self._trigger_prefetch()
-
-    def _trigger_prefetch(self) -> None:
-        self._rdataset._start_prefetch(list(super().__iter__()))
+    def __iter__(self) -> Iterator[int]:
+        # Only prefetch the dataset currently being evaluated, on every round.
+        indices = list(super().__iter__())
+        self._rdataset._start_prefetch(indices)
+        yield from indices

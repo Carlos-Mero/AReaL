@@ -40,6 +40,8 @@ class WorkflowContext:
         Number of samples in the current rollout group.
     processor_cache : ProcessorCallCache | None
         Group-scoped cache shared by candidate workflows in the same process.
+    eval_dataset_name : str | None
+        Dataset name for metrics from a named RL validation dataset.
     """
 
     is_eval: bool = False
@@ -47,6 +49,7 @@ class WorkflowContext:
     sample_idx: int | None = None
     group_size: int = 1
     processor_cache: ProcessorCallCache | None = None
+    eval_dataset_name: str | None = None
 
 
 _current_context: ContextVar[WorkflowContext] = ContextVar(
@@ -64,15 +67,17 @@ def get() -> WorkflowContext:
     return _current_context.get()
 
 
-def stat_scope() -> str:
-    """Get the appropriate stats_tracker scope based on current context.
+def eval_stat_scope(dataset_name: str | None) -> str:
+    """Metric namespace shared by the evaluation workflow and pass@k scorer."""
+    return (
+        f"eval-rollout/{dataset_name}" if dataset_name is not None else "eval-rollout"
+    )
 
-    Returns
-    -------
-    str
-        "eval-rollout" if in eval mode, "rollout" otherwise.
-    """
-    return "eval-rollout" if get().is_eval else "rollout"
+
+def stat_scope() -> str:
+    """Metric namespace of the current training or evaluation workflow."""
+    ctx = get()
+    return eval_stat_scope(ctx.eval_dataset_name) if ctx.is_eval else "rollout"
 
 
 class HttpClientManager:

@@ -9,11 +9,14 @@ import torch
 from areal.api import FinetuneSpec
 from areal.api.cli_args import EvaluatorConfig
 from areal.infra.rpc.rtensor import RTensor, clear_fetch_buffer, flatten_shard_ids
+from areal.infra.workflow_context import eval_stat_scope
 from areal.utils import stats_tracker, timeutil
 from areal.utils.data import RolloutGroup
 
 
-def record_pass_at_k(results: list[dict[str, Any] | None], k: int) -> None:
+def record_pass_at_k(
+    results: list[dict[str, Any] | None], k: int, *, dataset_name: str | None = None
+) -> None:
     """Record one unbiased pass@j estimate per prompt, counting missing slots as failures."""
     successes = [0] * len(results)
     # An agent can export multiple tensor rows per attempt. Prefer its explicit
@@ -69,7 +72,7 @@ def record_pass_at_k(results: list[dict[str, Any] | None], k: int) -> None:
     if cutoffs[-1] != k:
         cutoffs.append(k)
     totals = {j: math.comb(k, j) for j in cutoffs}
-    tracker = stats_tracker.get("eval-rollout")
+    tracker = stats_tracker.get(eval_stat_scope(dataset_name))
     for correct in successes:
         tracker.scalar(
             **{

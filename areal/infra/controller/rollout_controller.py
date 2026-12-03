@@ -165,6 +165,7 @@ class _RemoteRolloutTaskInput:
     drop_incomplete_group: bool = False
     should_accept_kwargs: dict[str, Any] | None = None
     arena_stream_dataloader: ArenaStreamDataLoader | None = None
+    eval_dataset_name: str | None = None
 
 
 class RolloutController:
@@ -1281,6 +1282,9 @@ class RolloutController:
                 proxy_addr = pending_task.proxy_addr
                 if self._proxy_started and proxy_addr is None:
                     proxy_addr = self.get_proxy_addr(rank)
+                eval_kwargs = {}
+                if pending_task.eval_dataset_name is not None:
+                    eval_kwargs["eval_dataset_name"] = pending_task.eval_dataset_name
                 engine_task_id = await self.scheduler.async_call_engine(
                     worker.id,
                     "submit",
@@ -1300,6 +1304,7 @@ class RolloutController:
                     reward_normalization=pending_task.reward_normalization,
                     reward_normalization_use_std=pending_task.reward_normalization_use_std,
                     drop_incomplete_group=pending_task.drop_incomplete_group,
+                    **eval_kwargs,
                 )
 
                 assert task_id == engine_task_id, (task_id, engine_task_id)
@@ -1389,6 +1394,7 @@ class RolloutController:
         min_usable_group_size: int = 1,
         reward_normalization_use_std: bool = True,
         should_accept_kwargs: dict[str, Any] | None = None,
+        eval_dataset_name: str | None = None,
     ) -> int:
         validate_rollout_group_sizes(group_size, min_usable_group_size)
 
@@ -1413,6 +1419,7 @@ class RolloutController:
             task_id=task_id,
             mopd_route=mopd_route,
             is_eval=is_eval,
+            eval_dataset_name=eval_dataset_name,
             group_size=group_size,
             min_usable_group_size=min_usable_group_size,
             proxy_addr=proxy_addr,
