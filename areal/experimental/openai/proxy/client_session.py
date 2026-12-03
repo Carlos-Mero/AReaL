@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 from types import TracebackType
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
+from uuid import uuid4
 
 import aiohttp
 from pydantic import BaseModel
@@ -23,10 +25,12 @@ from areal.utils.logging import getLogger
 
 from .server import (
     EXPORT_TRAJECTORIES_PATHNAME,
+    PROXY_WORKER_HEADER,
     RL_END_SESSION_PATHNAME,
     RL_FETCH_SHARED_TENSORS_PATHNAME,
     RL_SET_REWARD_PATHNAME,
     RL_START_SESSION_PATHNAME,
+    START_SESSION_TIMEOUT_SECONDS,
     FetchSharedTensorsRequest,
     SetRewardRequest,
     StartSessionRequest,
@@ -273,6 +277,7 @@ class OpenAIProxyClient:
             url=f"{self.base_url}{RL_START_SESSION_PATHNAME}",
             payload=StartSessionRequest(
                 task_id=self.task_id,
+                start_request_id=uuid4().hex,
                 processor_cache_group_id=self._processor_cache_group_id,
                 processor_cache_group_size=self._processor_cache_group_size,
                 metadata=self._metadata,
@@ -432,6 +437,40 @@ async def set_last_interaction_reward(
     )
 
 
-@get_retry_strategy(allowed_attempt=-1)
-async def _start_session(*args, **kwargs):
-    return await post_json(*args, **kwargs)
+async def _start_session(
+    session: aiohttp.ClientSession,
+    *,
+    url: str,
+    payload: StartSessionRequest,
+    headers: dict[str, str],
+) -> dict:
+    worker = urlsplit(url).netloc.rpartition("@")[2]
+    last_http_status = None
+    attempts = 0
+    delay = 0.5
+    try:
+        async with asyncio.timeout(START_SESSION_TIMEOUT_SECONDS):
+            while True:
+                attempts += 1
+                try:
+                    return await post_json(session, url, payload, headers=headers)
+                except (aiohttp.ClientError, TimeoutError) as exc:
+                    # A truncated response may also follow a successful start.
+                    if not (
+                        should_retry(exc) or isinstance(exc, aiohttp.ClientPayloadError)
+                    ):
+                        raise
+                    if isinstance(exc, aiohttp.ClientResponseError):
+                        last_http_status = exc.status
+                        if exc.headers:
+                            worker = exc.headers.get(PROXY_WORKER_HEADER, worker)
+                await asyncio.sleep(delay)
+                delay = min(2 * delay, 5)
+    except TimeoutError as exc:
+        message = (
+            f"start_session timed out after {START_SESSION_TIMEOUT_SECONDS}s: "
+            f"worker={worker} task_id={payload.task_id} "
+            f"last_http_status={last_http_status or 'unavailable'} attempts={attempts}"
+        )
+        logger.error(message)
+        raise TimeoutError(message) from exc

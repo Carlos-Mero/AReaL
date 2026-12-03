@@ -208,6 +208,55 @@ all_stats = stats_tracker.export_all(reduce_group=group)
 If `evaluator.eval_before_train: true`, evaluation runs once before the first training
 step to get an estimate of the initial model's performance before finetuning.
 
+For PPO or GRPO, set `evaluator.k` to the number of independent attempts per validation
+prompt. By default, the trainer uses the experiment seed to select `floor(N / k)` of the
+`N` validation prompts uniformly without replacement. Every evaluation generates fresh
+attempts on these same prompts. Resuming with the same seed, dataset order, and `k`
+reproduces the subset. For subset sampling choose an integer from 1 through `N`. For
+`k > 1`, leave the per-request `eval_gconfig.seed` unset so repeated attempts can
+differ.
+
+For example, with `k: 6`, the log contains `eval-rollout/pass@1`, `eval-rollout/pass@2`,
+`eval-rollout/pass@4`, and `eval-rollout/pass@6`. A positive outcome reward counts as a
+pass. A missing attempt counts as a failure. For a prompt with `c` passes among `k`
+attempts, pass@j is `1 - C(k - c, j) / C(k, j)`, where `C` is the binomial coefficient.
+Each prompt has equal weight in the reported mean.
+
+### Evaluate multiple datasets during RL training
+
+Give each benchmark a name in the top-level `valid_datasets` mapping. For example, use
+this block in the GSM8K GRPO recipe and set `evaluator.k` to 8:
+
+```yaml
+valid_dataset: null
+valid_datasets:
+  gsm8k:
+    path: openai/gsm8k
+    type: rl
+    split: test
+    batch_size: 64
+    force_full_dataset: true
+  math:
+    path: SevenAIGmbH/MATH-lighteval
+    type: rl
+    split: test
+    batch_size: 64
+    force_full_dataset: false
+```
+
+At each evaluation the trainer generates eight answers for **every** GSM8K prompt and
+eight answers for a fixed subset of **⌊N/8⌋** MATH prompts, where N is the MATH dataset
+size after preprocessing. Full evaluation includes the final partial batch and also
+supports `k` greater than the dataset size. Each dataset uses the same `eval_workflow`,
+`evaluator.k`, and evaluation schedule.
+
+Read per-benchmark scores from `eval-rollout/gsm8k/pass@8` and
+`eval-rollout/math/pass@8`. Workflow metrics recorded with
+`workflow_context.stat_scope()` also include the dataset name. An existing
+`valid_dataset` can run alongside the named sets and keeps its `eval-rollout/...` keys.
+For a custom loader, pass a matching `valid_datasets={name: dataset}` to `PPOTrainer`.
+The trainer loads the remaining named sets from their configs.
+
 ## Data Flow
 
 The complete metrics flow from collection to logging:

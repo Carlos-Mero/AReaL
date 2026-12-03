@@ -12,6 +12,7 @@ import secrets
 import threading
 import time
 import uuid
+import weakref
 from collections.abc import AsyncGenerator, Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
@@ -54,12 +55,14 @@ from .server import (
     EXPORT_TRAJECTORIES_PATHNAME,
     GRANT_CAPACITY_PATHNAME,
     OPENAI_CHAT_COMPLETIONS_PATHNAME,
+    PROXY_WORKER_HEADER,
     RESPONSES_PATHNAME,
     RL_END_PROCESSOR_CACHE_GROUP_PATHNAME,
     RL_END_SESSION_PATHNAME,
     RL_FETCH_SHARED_TENSORS_PATHNAME,
     RL_SET_REWARD_PATHNAME,
     RL_START_SESSION_PATHNAME,
+    START_SESSION_TIMEOUT_SECONDS,
     ExportTrajectoriesRequest,
     ExportTrajectoriesResponse,
     FetchSharedTensorsRequest,
@@ -124,6 +127,10 @@ _prm_runner = None
 
 # Session management
 _session_cache: dict[str, SessionData] = {}
+# Keep a retry receipt without retaining exported trajectory tensors.
+_session_starts: dict[
+    tuple[str, str], tuple[float, weakref.ReferenceType[SessionData]]
+] = {}
 _session_invalid_tool_errors: dict[str, str] = {}
 _lock = threading.Lock()
 _capacity = 0
@@ -617,12 +624,28 @@ def _cleanup_stale_sessions() -> list[str]:
         _remove_api_keys_for_session(sid)
     if orphaned_sids:
         logger.info(f"Cleaned up {len(orphaned_sids)} orphaned API key mappings")
+
+    # A delayed duplicate may arrive after export, even after the public
+    # session ID is reused. Retain closed receipts for the whole retry window.
+    cutoff = time.monotonic() - START_SESSION_TIMEOUT_SECONDS
+    expired = [
+        key
+        for key, (started, session_ref) in _session_starts.items()
+        if started <= cutoff
+        and ((session := session_ref()) is None or session.is_completed)
+    ]
+    for key in expired:
+        del _session_starts[key]
     return closed_backend_sessions
 
 
 @app.post(f"/{RL_START_SESSION_PATHNAME}", dependencies=[Depends(_require_admin_key)])
 async def start_session(request: StartSessionRequest) -> StartSessionResponse:
     """Start a new RL session and allocate a unique session API key.
+
+    Repeating a task's ``start_request_id`` returns the same active session
+    without consuming another grant. A replay after close returns HTTP 410
+    during the retry window.
 
     If ``request.api_key`` is provided, reuse that key instead of generating
     a new one.  When the key already maps to a *finished* session on this
@@ -648,10 +671,30 @@ async def start_session(request: StartSessionRequest) -> StartSessionResponse:
         await _engine.close_backend_session(backend_id)
 
     with _lock:
+        start_key = (
+            (task_id, request.start_request_id) if request.start_request_id else None
+        )
+        if start_key is not None and start_key in _session_starts:
+            _, session_ref = _session_starts[start_key]
+            session = session_ref()
+            if (
+                session is None
+                or session.is_completed
+                or _session_cache.get(session.session_id) is not session
+            ):
+                raise HTTPException(status_code=410, detail="Session already closed")
+            return StartSessionResponse(
+                session_id=session.session_id,
+                api_key=_session_to_api_key[session.session_id],
+            )
+
         if _capacity <= 0:
             raise HTTPException(
                 status_code=429,
                 detail="No available capacity to start a new session",
+                headers={PROXY_WORKER_HEADER: f"{_worker_role}/{_worker_index}"}
+                if _worker_role is not None and _worker_index is not None
+                else None,
             )
 
         # Generate unique session ID
@@ -694,8 +737,7 @@ async def start_session(request: StartSessionRequest) -> StartSessionResponse:
                 request.processor_cache_group_size,
             )
 
-        _capacity -= 1
-        _session_cache[session_id] = SessionData(
+        session = SessionData(
             session_id=session_id,
             prefix_matcher=_prefix_matcher,
             sampling_seed_identity=task_id,
@@ -703,9 +745,13 @@ async def start_session(request: StartSessionRequest) -> StartSessionResponse:
             processor_cache_group_id=request.processor_cache_group_id,
             metadata=request.metadata,
         )
+        _capacity -= 1
+        _session_cache[session_id] = session
         _session_invalid_tool_errors.pop(session_id, None)
         _api_key_to_session[session_api_key] = session_id
         _session_to_api_key[session_id] = session_api_key
+        if start_key is not None:
+            _session_starts[start_key] = (time.monotonic(), weakref.ref(session))
 
     return StartSessionResponse(session_id=session_id, api_key=session_api_key)
 

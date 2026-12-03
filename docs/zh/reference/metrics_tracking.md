@@ -202,6 +202,45 @@ all_stats = stats_tracker.export_all(reduce_group=group)
 
 如果设置 `evaluator.eval_before_train: true`，系统会在第一个训练 step 开始前执行一次评估，以便在微调开始前估计初始模型的性能。
 
+在 PPO 或 GRPO 训练中，`evaluator.k` 指定每道验证题独立采样的次数。默认使用子集评估。设验证集有 `N` 道题，此时 `k` 可取 1 到 `N`
+之间的整数。框架使用实验的 `seed` 均匀、无放回地抽取 `floor(N / k)`
+道题。训练前评估和后续各轮评估都在这些题目上重新生成答案。断点恢复时，相同的种子、数据顺序和 `k` 会得到同一子集。`k > 1` 时，请将单次生成请求的
+`eval_gconfig.seed` 留空，以便独立采样。
+
+例如，`k: 6` 时，日志记录 `eval-rollout/pass@1`、`eval-rollout/pass@2`、`eval-rollout/pass@4` 和
+`eval-rollout/pass@6`。一次作答的结果奖励大于 0 计为通过，缺失的作答计为失败。若某道题的 `k` 次作答中有 `c` 次通过，则该题的 pass@j
+估计值为 `1 - C(k - c, j) / C(k, j)`，其中 `C` 为组合数。日志中的数值是各道题估计值的等权平均。
+
+### 在 RL 训练中评估多个数据集
+
+在顶层 `valid_datasets` 中为每个评估集命名。例如，在 GSM8K GRPO 配置中使用以下数据集，并将 `evaluator.k` 设为 8。
+
+```yaml
+valid_dataset: null
+valid_datasets:
+  gsm8k:
+    path: openai/gsm8k
+    type: rl
+    split: test
+    batch_size: 64
+    force_full_dataset: true
+  math:
+    path: SevenAIGmbH/MATH-lighteval
+    type: rl
+    split: test
+    batch_size: 64
+    force_full_dataset: false
+```
+
+每轮评估对 GSM8K 的每一道题生成 8 个答案，对 MATH 固定抽取 ⌊N/8⌋ 道题并各生成 8 个答案。N 是 MATH
+预处理后的题数。全量模式会保留最后一个不完整批次，也允许 `k` 大于该数据集的题数。所有验证集共用同一个 `eval_workflow`、`evaluator.k`
+和评估周期。
+
+分别查看 `eval-rollout/gsm8k/pass@8` 和 `eval-rollout/math/pass@8` 即可比较两个数据集。workflow 通过
+`workflow_context.stat_scope()` 记录的指标也会带上数据集名。原有的 `valid_dataset` 可以与具名验证集同时使用，对应指标仍在
+`eval-rollout/...` 下。需要自定义加载时，可向 `PPOTrainer` 传入 `valid_datasets={名称: 数据集对象}`。其余具名验证集由
+trainer 按配置加载。
+
 ## 数据流
 
 从收集到记录的完整指标流程：

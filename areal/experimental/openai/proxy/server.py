@@ -27,6 +27,9 @@ if TYPE_CHECKING:
 
 # Session timeout for cleanup (1 hour)
 SESSION_TIMEOUT_SECONDS = 3600
+# Total budget for a logical start, including HTTP attempts and retry backoff.
+START_SESSION_TIMEOUT_SECONDS = 60
+PROXY_WORKER_HEADER = "X-AReaL-Worker"
 
 _SESSION_GATEWAY_KEY_CONTEXT = b"areal-session-gateway-key-v1"
 _SESSION_GATEWAY_TOKEN_CONTEXT = b"areal-session-gateway-token-v1:"
@@ -68,6 +71,8 @@ class StartSessionRequest(BaseModel):
     processor_cache_group_id: str | None = None
     processor_cache_group_size: int = 1
     metadata: dict[str, Any] | None = None
+    # Shared by the HTTP attempts of one logical start.
+    start_request_id: str | None = Field(default=None, min_length=1, max_length=128)
 
 
 class StartSessionResponse(BaseModel):
