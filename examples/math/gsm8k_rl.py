@@ -1,17 +1,10 @@
 import sys
-from dataclasses import dataclass
 
 from areal import PPOTrainer
-from areal.api.cli_args import GRPOConfig, load_expr_config
+from areal.api.cli_args import load_expr_config
+from areal.api.math_config import MathRLConfig
 from areal.dataset import get_custom_dataset, get_valid_dataset
 from areal.utils.hf_utils import load_hf_tokenizer
-
-
-@dataclass
-class MathRLConfig(GRPOConfig):
-    """Single-turn math RL with an optional final-answer format experiment."""
-
-    dual_answer_format: bool = False
 
 
 def main(args):
