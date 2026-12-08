@@ -9,7 +9,7 @@ from areal.utils.hf_utils import apply_chat_template
 
 DUAL_ANSWER_SYSTEM_PROMPT = (
     r"Put your final answer in exactly one of these two formats: "
-    r"\boxed{...} or <answer>...</answer>. Both formats are equally valid."
+    r"<answer>...</answer> or \boxed{...}. Both formats are equally valid."
 )
 _DAPO_STEP_INSTRUCTION = "Solve the following math problem step by step."
 _DAPO_HEADER = (
