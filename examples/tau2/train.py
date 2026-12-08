@@ -72,16 +72,20 @@ def main(args):
     domain = econfig.domain
 
     # Create dataset and dataloaders
-    train_dataset = get_tau2_dataset(
-        domain=domain,
-        type=config.train_dataset.type,
-        split=config.train_dataset.path.split("/")[-1],
+    def load_split(dataset_config):
+        return get_tau2_dataset(
+            domain=domain,
+            type=dataset_config.type,
+            split=dataset_config.path.split("/")[-1],
+        )
+
+    train_dataset = load_split(config.train_dataset)
+    valid_dataset = (
+        load_split(config.valid_dataset) if config.valid_dataset is not None else None
     )
-    valid_dataset = get_tau2_dataset(
-        domain=domain,
-        type=config.valid_dataset.type,
-        split=config.valid_dataset.path.split("/")[-1],
-    )
+    valid_datasets = {
+        name: load_split(cfg) for name, cfg in config.valid_datasets.items()
+    }
 
     # Convert econfig to dict for workflow kwargs
     from dataclasses import asdict
@@ -109,6 +113,7 @@ def main(args):
         config,
         train_dataset=train_dataset,
         valid_dataset=valid_dataset,
+        valid_datasets=valid_datasets,
     ) as trainer:
         trainer.train(
             workflow="examples.tau2.agent.Tau2AgentWorkflow",

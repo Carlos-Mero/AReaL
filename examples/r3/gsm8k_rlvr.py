@@ -4,7 +4,7 @@ import sys
 
 from areal import PPOTrainer
 from areal.api.cli_args import GRPOConfig, load_expr_config
-from areal.dataset import get_custom_dataset
+from areal.dataset import get_custom_dataset, get_valid_dataset
 from areal.utils.hf_utils import load_hf_tokenizer
 
 
@@ -17,14 +17,8 @@ def main(args: list[str]) -> None:
         dataset_config=config.train_dataset,
         tokenizer=tokenizer,
     )
-    valid_dataset = (
-        get_custom_dataset(
-            split="test",
-            dataset_config=config.valid_dataset,
-            tokenizer=tokenizer,
-        )
-        if config.valid_dataset is not None
-        else None
+    valid_dataset = get_valid_dataset(
+        config.valid_dataset, tokenizer=tokenizer, split="test"
     )
 
     workflow_kwargs = dict(
@@ -47,7 +41,7 @@ def main(args: list[str]) -> None:
             workflow_kwargs=workflow_kwargs,
             eval_workflow=(
                 "areal.workflow.rlvr.RLVRWorkflow"
-                if valid_dataset is not None
+                if valid_dataset is not None or config.valid_datasets
                 else None
             ),
             eval_workflow_kwargs=eval_workflow_kwargs,

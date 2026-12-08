@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import asyncio
-import atexit
 import os
 import threading
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from functools import partial
+from multiprocessing.util import Finalize
 
 from areal.utils import logging
 
@@ -62,7 +62,7 @@ def reward_fn(
 class AsyncRewardWrapper:
     """Wraps a synchronous reward function for async execution with timeout and retries.
 
-    Executors are shared by ``max_workers`` key and cleaned up via ``atexit``.
+    Executors are shared by ``max_workers`` key within the process.
     Includes automatic recovery from broken process pools.
 
     The reward function and its arguments must be picklable since they
@@ -89,15 +89,27 @@ class AsyncRewardWrapper:
         self.max_workers = max_workers
         self.max_retries = max_retries
         self._executor_key = max_workers
+        self._ensure_local_executor()
 
+    def _ensure_local_executor(self) -> None:
         with self._lock:
             if self._executor_key not in self._executors:
                 self._executors[self._executor_key] = ProcessPoolExecutor(
-                    max_workers=max_workers
+                    max_workers=self.max_workers
                 )
             if not AsyncRewardWrapper._atexit_registered:
-                atexit.register(AsyncRewardWrapper._atexit_shutdown_all)
+                # Send stop sentinels before multiprocessing closes queue
+                # feeders (priority 10) and joins the nested reward workers.
+                Finalize(None, AsyncRewardWrapper._atexit_shutdown_all, exitpriority=20)
                 AsyncRewardWrapper._atexit_registered = True
+            self._pid = os.getpid()
+
+    @classmethod
+    def _reset_after_fork(cls):
+        # Parent executors and their locks cannot be used by the child.
+        cls._executors = {}
+        cls._lock = threading.Lock()
+        cls._atexit_registered = False
 
     @classmethod
     def _atexit_shutdown_all(cls):
@@ -139,6 +151,8 @@ class AsyncRewardWrapper:
             return new_executor
 
     async def __call__(self, *args, **kwargs) -> float:
+        if self._pid != os.getpid():
+            self._ensure_local_executor()
         for attempt in range(self.max_retries + 1):
             executor = self._executors.get(self._executor_key)
             if executor is None:
@@ -181,3 +195,7 @@ class AsyncRewardWrapper:
                     raise
 
         return 0.0
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=AsyncRewardWrapper._reset_after_fork)

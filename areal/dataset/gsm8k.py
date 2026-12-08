@@ -4,6 +4,8 @@ from datasets import Dataset, load_dataset
 
 from areal.dataset.sft_budget import prepare_sft_dataset
 
+BOXED_ANSWER_SUFFIX = "\nPlease put your final answer within \\boxed{}."
+
 
 def load_gsm8k_source(path: str, split: str) -> Dataset:
     return load_dataset(path=path, name="main", split=split)
@@ -13,8 +15,7 @@ def gsm8k_messages(sample: dict) -> list[dict[str, str]]:
     return [
         {
             "role": "user",
-            "content": sample["question"]
-            + "\nPlease put your final answer within \\boxed{}.",
+            "content": sample["question"] + BOXED_ANSWER_SUFFIX,
         }
     ]
 

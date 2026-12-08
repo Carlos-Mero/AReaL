@@ -9,6 +9,7 @@ import json
 import os
 import threading
 from concurrent.futures import ProcessPoolExecutor
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal
 
 import aiohttp
@@ -18,6 +19,7 @@ from areal.api import RolloutWorkflow
 from areal.infra import workflow_context
 from areal.utils import logging, stats_tracker
 from areal.utils.perf_tracer import session_context, trace_session
+from areal.utils.rollout_metrics import capture_metrics
 from areal.utils.stats_tracker import DistributedStatsTracker, ReduceType
 
 from .client_session import OpenAIProxyClient, post_json
@@ -96,11 +98,23 @@ def _shutdown_executor() -> None:
         _executor = None
 
 
-def _wrap_run(agent: Any, data: dict[str, Any], extra_envs: dict[str, str]):
-    """Run agent in subprocess with environment variables."""
+def _wrap_run(
+    agent: Any,
+    data: dict[str, Any],
+    extra_envs: dict[str, str],
+    context: workflow_context.WorkflowContext,
+):
+    """Return the reward and episode scalars to the process that logs the rollout."""
     for key, value in extra_envs.items():
         os.environ[key] = value
-    return asyncio.run(agent.run(data))
+
+    async def run():
+        workflow_context.set(context)
+        with capture_metrics() as metrics:
+            reward = await agent.run(data)
+        return reward, metrics
+
+    return asyncio.run(run())
 
 
 class OpenAIProxyWorkflow(RolloutWorkflow):
@@ -214,13 +228,24 @@ class OpenAIProxyWorkflow(RolloutWorkflow):
                 "ANTHROPIC_API_KEY": session_api_key,
             }
             loop = asyncio.get_running_loop()
-            return await loop.run_in_executor(
+            reward, metrics = await loop.run_in_executor(
                 _get_executor(max_workers=self.subproc_max_workers),
                 _wrap_run,
                 self.agent,
                 data,
                 extra_envs,
+                replace(workflow_context.get(), processor_cache=None),
             )
+            scope = workflow_context.stat_scope()
+            for key, values in metrics.items():
+                namespace = (
+                    scope if key.startswith(scope + "/") else key.split("/", 1)[0]
+                )
+                tracker = stats_tracker.get(namespace)
+                metric = key.removeprefix(namespace + "/")
+                for value in values:
+                    tracker.scalar(**{metric: value})
+            return reward
         if self.mode == "online":
             http_client = await workflow_context.get_httpx_client()
             extra_kwargs = {

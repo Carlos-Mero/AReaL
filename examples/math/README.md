@@ -1,3 +1,31 @@
+## Comparing final-answer formats in math RL
+
+Set `dual_answer_format: true` in the YAML for `gsm8k_rl.py`, or enable it on the
+command line. The option defaults to `false` and applies to training and validation,
+including named validation datasets.
+
+```bash
+python3 examples/math/gsm8k_rl.py --config examples/math/gsm8k_grpo.yaml \
+  scheduler.type=local trial_name=dual-answer-format ++dual_answer_format=true
+```
+
+The system message asks the model to write its final answer in either `\boxed{...}` or
+`<answer>...</answer>`. Both pass the enclosed expression to the same Math-Verify
+grader. A correct answer earns 1 and a wrong answer earns 0. If a response contains
+multiple wrappers, the last outer wrapper determines the format and the score. An empty,
+unfinished or missing final wrapper earns 0. Reasoning inside `<think>` blocks is
+excluded.
+
+Plot `rollout/boxed_ratio` and `rollout/answer_tag_ratio` against the training step.
+Each scored completion contributes to one of these ratios or to
+`rollout/other_format_ratio`, regardless of correctness. All three use the same
+denominator and sum to 1. Validation publishes the same metrics under `eval-rollout/` or
+`eval-rollout/<dataset>/`.
+
+To view the curves in TensorBoard, add
+`++stats_logger.tensorboard.path=./runs/math-formats` to the training command and run
+`tensorboard --logdir ./runs/math-formats`.
+
 ## GSM8K supervised distillation
 
 Run the existing SFT entry point with the teacher-trace recipe from the repository root.

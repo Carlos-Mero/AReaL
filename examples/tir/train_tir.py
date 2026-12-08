@@ -2,7 +2,7 @@ import sys
 
 from areal import PPOTrainer
 from areal.api.cli_args import load_expr_config
-from areal.dataset import get_custom_dataset
+from areal.dataset import get_custom_dataset, get_valid_dataset
 from areal.reward import get_math_verify_worker
 from areal.utils import logging
 from areal.utils.hf_utils import load_hf_tokenizer
@@ -37,8 +37,8 @@ def main(args):
     train_dataset = get_custom_dataset(
         split="train", dataset_config=config.train_dataset, tokenizer=tokenizer
     )
-    valid_dataset = get_custom_dataset(
-        split="test", dataset_config=config.valid_dataset, tokenizer=tokenizer
+    valid_dataset = get_valid_dataset(
+        config.valid_dataset, split="test", tokenizer=tokenizer
     )
 
     workflow_kwargs = dict(

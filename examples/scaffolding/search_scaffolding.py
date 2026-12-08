@@ -28,7 +28,7 @@ from transformers import PreTrainedTokenizerFast
 
 from areal.api.cli_args import GenerationHyperparameters, GRPOConfig, load_expr_config
 from areal.api.engine_api import InferenceEngine
-from areal.dataset import get_custom_dataset
+from areal.dataset import get_custom_dataset, get_valid_dataset
 from areal.trainer import PPOTrainer
 from areal.utils import logging
 from areal.utils.hf_utils import apply_chat_template, load_hf_tokenizer
@@ -287,10 +287,8 @@ def main(args):
         dataset_config=config.train_dataset,
         tokenizer=tokenizer,
     )
-    valid_dataset = get_custom_dataset(
-        split="test",
-        dataset_config=config.valid_dataset,
-        tokenizer=tokenizer,
+    valid_dataset = get_valid_dataset(
+        config.valid_dataset, tokenizer=tokenizer, split="test"
     )
 
     workflow_kwargs = dict(

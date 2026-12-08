@@ -9,7 +9,7 @@ from examples.multi_turn_math.config import MultiTurnGRPOConfig
 from areal import PPOTrainer, workflow_context
 from areal.api import AsyncRewardWrapper, RolloutWorkflow
 from areal.api.cli_args import GenerationHyperparameters, load_expr_config
-from areal.dataset import get_custom_dataset
+from areal.dataset import get_custom_dataset, get_valid_dataset
 from areal.experimental.openai import ArealOpenAI
 from areal.reward import get_math_verify_worker
 from areal.utils import stats_tracker
@@ -120,10 +120,8 @@ def main(args):
         tokenizer=tokenizer,
     )
 
-    valid_dataset = get_custom_dataset(
-        split="test",
-        dataset_config=config.valid_dataset,
-        tokenizer=tokenizer,
+    valid_dataset = get_valid_dataset(
+        config.valid_dataset, tokenizer=tokenizer, split="test"
     )
 
     max_turns = config.agent_run_args.get("max_turns", 2)

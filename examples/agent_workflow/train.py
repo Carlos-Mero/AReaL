@@ -6,7 +6,7 @@ from configs import AgentConfig
 
 from areal import PPOTrainer
 from areal.api.cli_args import load_expr_config
-from areal.dataset import get_custom_dataset
+from areal.dataset import get_custom_dataset, get_valid_dataset
 from areal.utils.hf_utils import load_hf_tokenizer
 
 
@@ -20,10 +20,8 @@ def main(args):
         tokenizer=tokenizer,
     )
 
-    valid_dataset = get_custom_dataset(
-        split="test",
-        dataset_config=config.valid_dataset,
-        tokenizer=tokenizer,
+    valid_dataset = get_valid_dataset(
+        config.valid_dataset, tokenizer=tokenizer, split="test"
     )
 
     # Build workflow kwargs from config

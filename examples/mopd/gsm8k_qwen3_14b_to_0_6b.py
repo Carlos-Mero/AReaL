@@ -165,11 +165,15 @@ def train(argv: list[str]) -> None:
         config.train_dataset,
         tokenizer=tokenizer,
     )
-    assert config.valid_dataset is not None
-    valid_dataset = load_routed_gsm8k_dataset(
-        config.valid_dataset,
-        tokenizer=tokenizer,
+    valid_dataset = (
+        load_routed_gsm8k_dataset(config.valid_dataset, tokenizer=tokenizer)
+        if config.valid_dataset is not None
+        else None
     )
+    valid_datasets = {
+        name: load_routed_gsm8k_dataset(cfg, tokenizer=tokenizer)
+        for name, cfg in config.valid_datasets.items()
+    }
 
     workflow_kwargs = {
         "temperature": config.gconfig.temperature,
@@ -182,6 +186,7 @@ def train(argv: list[str]) -> None:
         config,
         train_dataset=train_dataset,
         valid_dataset=valid_dataset,
+        valid_datasets=valid_datasets,
     ) as trainer:
         trainer.train(
             workflow=(

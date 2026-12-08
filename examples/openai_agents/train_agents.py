@@ -8,7 +8,7 @@ from examples.openai_agents.config import AgentRLConfig
 from areal import PPOTrainer, workflow_context
 from areal.api import AsyncRewardWrapper, RolloutWorkflow
 from areal.api.cli_args import GenerationHyperparameters, load_expr_config
-from areal.dataset import get_custom_dataset
+from areal.dataset import get_custom_dataset, get_valid_dataset
 from areal.experimental.openai import ArealOpenAI
 from areal.utils import stats_tracker
 from areal.utils.dynamic_import import import_from_string
@@ -113,10 +113,8 @@ def main(args):
         tokenizer=tokenizer,
     )
 
-    valid_dataset = get_custom_dataset(
-        split="test",
-        dataset_config=config.valid_dataset,
-        tokenizer=tokenizer,
+    valid_dataset = get_valid_dataset(
+        config.valid_dataset, tokenizer=tokenizer, split="test"
     )
 
     workflow_kwargs = dict(

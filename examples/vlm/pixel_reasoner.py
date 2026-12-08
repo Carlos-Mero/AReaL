@@ -76,7 +76,15 @@ def main(args: list[str]):
         raise ValueError("Set data_root to the shared image/frame bundle")
 
     train_dataset = load_manifest(config.train_dataset.path, config.data_root)
-    valid_dataset = load_manifest(config.valid_dataset.path, config.data_root)
+    valid_dataset = (
+        load_manifest(config.valid_dataset.path, config.data_root)
+        if config.valid_dataset is not None
+        else None
+    )
+    valid_datasets = {
+        name: load_manifest(cfg.path, config.data_root)
+        for name, cfg in config.valid_datasets.items()
+    }
     workflow_kwargs = dict(
         processor=config.tokenizer_path,
         gconfig=config.gconfig,
@@ -94,7 +102,10 @@ def main(args: list[str]):
     )
     eval_workflow_kwargs = {**workflow_kwargs, "gconfig": config.eval_gconfig}
     with PPOTrainer(
-        config, train_dataset=train_dataset, valid_dataset=valid_dataset
+        config,
+        train_dataset=train_dataset,
+        valid_dataset=valid_dataset,
+        valid_datasets=valid_datasets,
     ) as trainer:
         trainer.train(
             workflow="examples.vlm.pixel_reasoner_workflow.PixelReasonerWorkflow",

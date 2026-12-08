@@ -11,7 +11,7 @@ from examples.multi_turn_math.config import MultiTurnGRPOConfig
 from areal import PPOTrainer, workflow_context
 from areal.api import AsyncRewardWrapper, RolloutWorkflow
 from areal.api.cli_args import GenerationHyperparameters, load_expr_config
-from areal.dataset import get_custom_dataset
+from areal.dataset import get_custom_dataset, get_valid_dataset
 from areal.engine.r3.config import resolve_r3_moe_config
 from areal.experimental.openai import ArealOpenAI
 from areal.experimental.openai.types import configure_r3_interactions
@@ -172,14 +172,8 @@ def main(args: list[str]) -> None:
         dataset_config=config.train_dataset,
         tokenizer=tokenizer,
     )
-    valid_dataset = (
-        get_custom_dataset(
-            split="test",
-            dataset_config=config.valid_dataset,
-            tokenizer=tokenizer,
-        )
-        if config.valid_dataset is not None
-        else None
+    valid_dataset = get_valid_dataset(
+        config.valid_dataset, tokenizer=tokenizer, split="test"
     )
 
     max_turns = config.agent_run_args.get("max_turns", 2)
@@ -206,7 +200,7 @@ def main(args: list[str]) -> None:
             workflow_kwargs=workflow_kwargs,
             eval_workflow=(
                 "examples.r3.gsm8k_multiturn.R3MultiturnMathWorkflow"
-                if valid_dataset is not None
+                if valid_dataset is not None or config.valid_datasets
                 else None
             ),
             eval_workflow_kwargs=eval_workflow_kwargs,

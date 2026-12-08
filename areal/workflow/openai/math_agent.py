@@ -16,6 +16,9 @@ from openai import AsyncOpenAI
 from openai.types.chat import ChatCompletion
 
 from areal.api import AsyncRewardWrapper
+from areal.infra import workflow_context
+from areal.reward.math_answer_format import extract_final_answer
+from areal.utils import stats_tracker
 
 
 def math_reward_fn(completions: str, answer: str) -> float:
@@ -25,7 +28,8 @@ def math_reward_fn(completions: str, answer: str) -> float:
 
 
 class MathAgent:
-    def __init__(self, **kwargs):
+    def __init__(self, *, dual_answer_format: bool = False, **kwargs):
+        self.dual_answer_format = dual_answer_format
         self.kwargs = kwargs.copy()
         max_new_tokens = self.kwargs.pop("max_new_tokens", None)
         self.kwargs.pop("max_turns", None)
@@ -33,6 +37,7 @@ class MathAgent:
             self.kwargs["max_tokens"] = max_new_tokens
         else:
             self.kwargs.pop("max_tokens", None)
+
         self._reward_fn = AsyncRewardWrapper(math_reward_fn)
 
     async def run(self, data: dict, **extra_kwargs):
@@ -49,9 +54,24 @@ class MathAgent:
             messages=messages, model="default", **self.kwargs
         )
 
-        return await self._reward_fn(
-            completions=comp.choices[0].message.content, answer=data["answer"]
+        completion = comp.choices[0].message.content
+        if not self.dual_answer_format:
+            return await self._reward_fn(completions=completion, answer=data["answer"])
+
+        kind, payload = extract_final_answer(completion)
+        reward = (
+            await self._reward_fn(
+                completions=rf"\boxed{{{payload}}}", answer=data["answer"]
+            )
+            if payload
+            else 0.0
         )
+        stats_tracker.get(workflow_context.stat_scope()).scalar(
+            boxed_ratio=float(kind == "boxed"),
+            answer_tag_ratio=float(kind == "answer_tag"),
+            other_format_ratio=float(kind == "other"),
+        )
+        return reward
 
 
 class MultiTurnMathAgent:

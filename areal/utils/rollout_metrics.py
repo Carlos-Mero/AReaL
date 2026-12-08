@@ -26,9 +26,9 @@ _COUNTERS = {"accepted", "rejected", "filter_rejected"}
 
 
 def _is_quality_metric(key: str) -> bool:
-    return key.startswith(("rollout/", "debug/task/")) and not key.startswith(
-        ("rollout/arena/", "rollout/prm_", "rollout/spec_accept_")
-    )
+    return key.startswith(
+        ("rollout/", "eval-rollout/", "debug/task/")
+    ) and not key.startswith(("rollout/arena/", "rollout/prm_", "rollout/spec_accept_"))
 
 
 def get_arena_stream_name(data: dict[str, Any] | None) -> str | None:

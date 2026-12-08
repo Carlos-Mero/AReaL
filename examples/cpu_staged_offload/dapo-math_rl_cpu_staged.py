@@ -8,7 +8,7 @@ from examples.multi_turn_math.config import MultiTurnGRPOConfig
 
 from areal import PPOTrainer
 from areal.api.cli_args import load_expr_config
-from areal.dataset import get_custom_dataset
+from areal.dataset import get_custom_dataset, get_valid_dataset
 from areal.utils.hf_utils import load_hf_tokenizer
 
 WORKFLOW_PATH = "areal.workflow.openai.math_agent.MathAgent"
@@ -23,13 +23,9 @@ def main(args: list[str]) -> None:
         dataset_config=config.train_dataset,
         tokenizer=tokenizer,
     )
-    valid_dataset = None
-    if config.valid_dataset is not None:
-        valid_dataset = get_custom_dataset(
-            split="test",
-            dataset_config=config.valid_dataset,
-            tokenizer=tokenizer,
-        )
+    valid_dataset = get_valid_dataset(
+        config.valid_dataset, tokenizer=tokenizer, split="test"
+    )
 
     workflow_kwargs = {
         "temperature": config.gconfig.temperature,

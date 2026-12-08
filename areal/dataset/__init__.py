@@ -85,8 +85,28 @@ def _get_custom_dataset(
     data_worker_rank: int | None = None,
     data_worker_world_size: int | None = None,
     data_worker_cache_attempt_id: str | None = None,
+    dual_answer_format: bool = False,
     **kwargs,
 ) -> "Dataset":
+    if dual_answer_format:
+        from .math_answer_format import prepare_dual_answer_dataset
+
+        if type != "rl":
+            raise ValueError("dual_answer_format requires a math RL dataset")
+        # Apply the length limit once, after rendering the experimental prompt.
+        source = _get_custom_dataset(
+            path=path,
+            type=type,
+            split=split,
+            tokenizer=tokenizer,
+            processor=processor,
+            data_worker_rank=data_worker_rank,
+            data_worker_world_size=data_worker_world_size,
+            data_worker_cache_attempt_id=data_worker_cache_attempt_id,
+            **kwargs,
+        )
+        return prepare_dual_answer_dataset(source, tokenizer, max_length)
+
     if type == "teacher_sft":
         from .teacher_sft import get_teacher_sft_dataset
 
