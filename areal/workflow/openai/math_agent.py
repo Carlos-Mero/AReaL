@@ -66,11 +66,14 @@ class MathAgent:
             if payload
             else 0.0
         )
-        stats_tracker.get(workflow_context.stat_scope()).scalar(
+        tracker = stats_tracker.get(workflow_context.stat_scope())
+        tracker.scalar(
             boxed_ratio=float(kind == "boxed"),
             answer_tag_ratio=float(kind == "answer_tag"),
             other_format_ratio=float(kind == "other"),
         )
+        if kind != "other":
+            tracker.scalar(**{f"{kind}_accuracy": reward})
         return reward
 
 

@@ -19,8 +19,13 @@ excluded.
 Plot `rollout/boxed_ratio` and `rollout/answer_tag_ratio` against the training step.
 Each scored completion contributes to one of these ratios or to
 `rollout/other_format_ratio`, regardless of correctness. All three use the same
-denominator and sum to 1. Validation publishes the same metrics under `eval-rollout/` or
-`eval-rollout/<dataset>/`.
+denominator and sum to 1.
+
+Plot `rollout/boxed_accuracy` and `rollout/answer_tag_accuracy` to compare correctness.
+Each is the number of correct completions in that format divided by the number of
+completions in that format. A step with no completions in a format has no accuracy value
+for that format. Validation publishes the same ratios and accuracies under
+`eval-rollout/` or `eval-rollout/<dataset>/`.
 
 To view the curves in TensorBoard, add
 `++stats_logger.tensorboard.path=./runs/math-formats` to the training command and run
